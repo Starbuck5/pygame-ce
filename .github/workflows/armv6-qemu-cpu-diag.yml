@@ -1,0 +1,79 @@
+# TEMPORARY diagnostic workflow, not for merging.
+# Question: does uraimo/run-on-arch-action v3.3 (tianon/raspbian base) still
+# emulate an ARMv6 CPU for `arch: armv6`, like v3.2.1 (balenalib base) did?
+# Hypothesis: balenalib set QEMU_CPU=arm1176, tianon does not, so v3.3 runs as
+# armv7l -> pip rejects *_armv6l wheels and ARMv7-only instructions don't fault.
+name: armv6 QEMU_CPU diagnostic
+
+on:
+  push:
+    branches: [armv6-qemu-cpu-diag]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PROBE: |
+    echo "=================== PROBE ==================="
+    echo "QEMU_CPU env: ${QEMU_CPU:-<unset>}"
+    echo "uname -m: $(uname -m)"
+    python3 -c "import platform; print('platform.machine():', platform.machine())"
+    echo "pip-compatible linux_arm tags:"
+    python3 -m pip debug --verbose 2>/dev/null | grep -oE 'linux_arm[a-z0-9]*' | sort -u
+    echo "/proc/cpuinfo:"
+    grep -m4 -iE 'model name|cpu architecture|processor' /proc/cpuinfo || true
+    # MOVW r0,#1 (0xE3000001) exists on ARMv7 but not on ARMv6 (ARM1176).
+    printf 'int main(void){__asm__ volatile(".inst 0xe3000001" ::: "r0"); return 0;}\n' > /tmp/v7.c
+    gcc -marm -o /tmp/v7 /tmp/v7.c
+    if /tmp/v7; then
+      echo "RESULT: ARMv7-only instruction RAN -> CPU is NOT ARMv6"
+    else
+      echo "RESULT: ARMv7-only instruction FAILED (rc=$?) -> CPU is ARMv6"
+    fi
+    echo "============================================="
+
+jobs:
+  inspect-base-images:
+    name: Inspect base image env
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Show Env baked into each armv6 base image
+        run: |
+          for img in balenalib/rpi-raspbian:bookworm tianon/raspbian:bookworm; do
+            echo "== $img"
+            docker pull -q --platform linux/arm/v6 "$img"
+            docker image inspect "$img" --format '{{json .Config.Env}}'
+          done
+
+  probe:
+    name: probe (QEMU_CPU=${{ matrix.qemu_cpu || 'unset' }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        qemu_cpu: ['', 'arm1176']
+    steps:
+      - name: v3.2.1 (balenalib base)
+        uses: uraimo/run-on-arch-action@fa1f3e7de95534497266c7265950b5188355fbfb # v3.2.1
+        continue-on-error: true
+        with:
+          arch: armv6
+          distro: bookworm
+          dockerRunArgs: ${{ matrix.qemu_cpu && format('--env QEMU_CPU={0}', matrix.qemu_cpu) || '' }}
+          install: |
+            apt-get update
+            apt-get install -y gcc libc6-dev python3-pip
+          run: ${{ env.PROBE }}
+
+      - name: v3.3 (tianon base)
+        uses: uraimo/run-on-arch-action@9893a0f995e5148dcc313ba661820f3992cffcc1 # v3.3
+        continue-on-error: true
+        with:
+          arch: armv6
+          distro: bookworm
+          dockerRunArgs: ${{ matrix.qemu_cpu && format('--env QEMU_CPU={0}', matrix.qemu_cpu) || '' }}
+          install: |
+            apt-get update
+            apt-get install -y gcc libc6-dev python3-pip
+          run: ${{ env.PROBE }}
