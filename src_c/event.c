@@ -588,6 +588,32 @@ _pg_finger_event_to_viewport(SDL_Renderer *renderer, SDL_Window *window,
     event->tfinger.y = SDL_clamp(y / (float)viewport.h, 0.0f, 1.0f);
 }
 
+/* Converting to render coordinates scales motion xrel/yrel down, e.g. 1 px of
+ * window motion is 1/3 px at a 3x scale. pygame exposes event.rel as ints, so
+ * truncating each event would lose slow movement entirely. Like SDL2 did,
+ * report the whole part and carry the fractional remainder into the next
+ * motion event. A single remainder is shared by all windows, which only
+ * matters if the mouse moves between multiple scaled windows. */
+static void
+_pg_motion_rel_carry_remainder(SDL_Event *event)
+{
+    static float xrel_remainder = 0.0f, yrel_remainder = 0.0f;
+    float rel;
+
+    PG_LOCK_EVFILTER_MUTEX
+    if (event->motion.xrel != 0.0f) {
+        rel = xrel_remainder + event->motion.xrel;
+        event->motion.xrel = SDL_truncf(rel);
+        xrel_remainder = rel - event->motion.xrel;
+    }
+    if (event->motion.yrel != 0.0f) {
+        rel = yrel_remainder + event->motion.yrel;
+        event->motion.yrel = SDL_truncf(rel);
+        yrel_remainder = rel - event->motion.yrel;
+    }
+    PG_UNLOCK_EVFILTER_MUTEX
+}
+
 /* SDL2 renderers installed an event watch that rewrote mouse and touch event
  * coordinates into render (logical) coordinates for their window, which is
  * what makes event.pos line up with the display surface under SCALED. SDL3
@@ -647,6 +673,9 @@ _pg_event_to_render_coords(SDL_Event *event)
         if (SDL_GetRenderLogicalPresentation(renderer, NULL, NULL, &mode) &&
             mode != SDL_LOGICAL_PRESENTATION_DISABLED) {
             SDL_ConvertEventToRenderCoordinates(renderer, event);
+            if (event->type == SDL_EVENT_MOUSE_MOTION) {
+                _pg_motion_rel_carry_remainder(event);
+            }
         }
     }
 }
@@ -792,8 +821,6 @@ pg_event_filter(void *_, SDL_Event *event)
          * compatibility. https://wiki.libsdl.org/SDL_MouseWheelEvent
          */
         newdownevent.type = SDL_MOUSEBUTTONDOWN;
-        newdownevent.button.x = x;
-        newdownevent.button.y = y;
 #if SDL_VERSION_ATLEAST(3, 0, 0)
         newdownevent.button.down = true;
 #else
@@ -803,8 +830,6 @@ pg_event_filter(void *_, SDL_Event *event)
         newdownevent.button.which = event->button.which;
 
         newupevent.type = SDL_MOUSEBUTTONUP;
-        newupevent.button.x = x;
-        newupevent.button.y = y;
 #if SDL_VERSION_ATLEAST(3, 0, 0)
         newupevent.button.down = false;
 #else
@@ -822,8 +847,11 @@ pg_event_filter(void *_, SDL_Event *event)
         /* Use a for loop to simulate multiple events, because SDL 1
          * works that way */
         for (i = 0; i < abs((int)event->wheel.y); i++) {
-            /* Do this in the loop because button.button is mutated before it
-             * is posted from this filter */
+            /* Do this in the loop because button.button (and in SDL3 the
+             * coordinates, see _pg_event_to_render_coords) are mutated in
+             * place before it is posted from this filter */
+            newdownevent.button.x = newupevent.button.x = x;
+            newdownevent.button.y = newupevent.button.y = y;
             if (event->wheel.y > 0) {
                 newdownevent.button.button = newupevent.button.button =
                     PGM_BUTTON_WHEELUP | PGM_BUTTON_KEEP;

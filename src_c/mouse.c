@@ -30,14 +30,20 @@
 #include "doc/mouse_doc.h"
 
 #if SDL_VERSION_ATLEAST(3, 0, 0)
-/* Returns the default window's renderer if mouse coordinates should be
- * translated through it, otherwise NULL. Must use the same rule as
- * _pg_event_to_render_coords in event.c so event.pos and mouse.get_pos
- * agree, see the TODO there. */
+/* Returns the renderer mouse coordinates should be translated through, or
+ * NULL if none. SDL_GetMouseState and SDL_WarpMouseInWindow(NULL, ...) work
+ * relative to the window with mouse focus, so use that window's renderer,
+ * falling back to the default window when nothing has focus. Must use the
+ * same rule as _pg_event_to_render_coords in event.c so event.pos and
+ * mouse.get_pos agree, see the TODO there. */
 static SDL_Renderer *
 _pg_get_translating_renderer(void)
 {
-    SDL_Renderer *renderer = SDL_GetRenderer(pg_GetDefaultWindow());
+    SDL_Window *window = SDL_GetMouseFocus();
+    if (!window) {
+        window = pg_GetDefaultWindow();
+    }
+    SDL_Renderer *renderer = window ? SDL_GetRenderer(window) : NULL;
     SDL_RendererLogicalPresentation mode;
     if (renderer &&
         SDL_GetRenderLogicalPresentation(renderer, NULL, NULL, &mode) &&
